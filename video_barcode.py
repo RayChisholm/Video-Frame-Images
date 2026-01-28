@@ -13,6 +13,7 @@ from pathlib import Path
 from core.video_processor import VideoProcessor
 from core.color_calculator import calculate_average_color, calculate_dominant_color
 from core.image_builder import BarcodeImageBuilder
+from core.border_detector import detect_borders_from_video, get_content_area_percentage
 
 
 def parse_arguments():
@@ -25,6 +26,7 @@ Examples:
   %(prog)s -i movie.mp4
   %(prog)s -i video.avi -m dominant -w 3 -h 400
   %(prog)s -i long_video.mp4 -s 10 -w 2 -h 300
+  %(prog)s -i letterboxed_movie.mp4 --detect-borders
         """
     )
 
@@ -66,6 +68,19 @@ Examples:
         type=int,
         default=1,
         help='Process every Nth frame (default: 1 = all frames)'
+    )
+
+    parser.add_argument(
+        '--detect-borders',
+        action='store_true',
+        help='Automatically detect and crop black borders (letterboxing/pillarboxing)'
+    )
+
+    parser.add_argument(
+        '--border-threshold',
+        type=int,
+        default=15,
+        help='Threshold for black border detection, 0-255 (default: 15)'
     )
 
     return parser.parse_args()
@@ -140,12 +155,13 @@ def main():
 
         print(f"Video Barcode Generator")
         print(f"=" * 50)
-        print(f"Input:         {args.input}")
-        print(f"Output:        {output_path}")
-        print(f"Method:        {args.method}")
-        print(f"Column width:  {args.width}px")
-        print(f"Image height:  {args.height}px")
-        print(f"Skip frames:   {args.skip_frames}")
+        print(f"Input:           {args.input}")
+        print(f"Output:          {output_path}")
+        print(f"Method:          {args.method}")
+        print(f"Column width:    {args.width}px")
+        print(f"Image height:    {args.height}px")
+        print(f"Skip frames:     {args.skip_frames}")
+        print(f"Detect borders:  {args.detect_borders}")
         print(f"=" * 50)
         print()
 
@@ -165,7 +181,33 @@ def main():
             print(f"  FPS: {processor.get_fps():.2f}")
             print(f"  Duration: {processor.get_duration():.2f}s")
             print(f"  Frames to process: {frames_to_process}")
+
+            # Get frame dimensions
+            processor.capture.set(0, 0)  # Go to first frame
+            ret, sample_frame = processor.capture.read()
+            if ret:
+                frame_height, frame_width = sample_frame.shape[:2]
+                print(f"  Frame size: {frame_width}x{frame_height}px")
             print()
+
+            # Detect borders if requested
+            border_info = None
+            if args.detect_borders:
+                print("Detecting black borders...")
+                border_info = detect_borders_from_video(
+                    processor,
+                    num_samples=10,
+                    threshold=args.border_threshold
+                )
+
+                if border_info.has_borders():
+                    print(f"  Borders detected: {border_info}")
+                    content_pct = get_content_area_percentage(border_info, frame_width, frame_height)
+                    print(f"  Content area: {content_pct:.1f}% of frame")
+                    print(f"  Cropped size: {frame_width - border_info.left - border_info.right}x{frame_height - border_info.top - border_info.bottom}px")
+                else:
+                    print(f"  No significant borders detected")
+                print()
 
             # Calculate estimated output width
             estimated_width = frames_to_process * args.width
@@ -189,6 +231,10 @@ def main():
             # Process frames
             frame_count = 0
             for frame in processor.process_frames(args.skip_frames):
+                # Crop frame if borders were detected
+                if border_info and border_info.has_borders():
+                    frame = border_info.crop_frame(frame)
+
                 # Calculate color for this frame
                 color = color_func(frame)
 
